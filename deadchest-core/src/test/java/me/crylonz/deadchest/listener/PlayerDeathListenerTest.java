@@ -21,6 +21,7 @@ import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
+import org.bukkit.boss.DragonBattle;
 import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.ArmorStand;
 import org.bukkit.entity.EntityType;
@@ -532,5 +533,161 @@ class PlayerDeathListenerTest {
             case "boots" -> verify(inv).setBoots(null);
             case "offhand" -> verify(inv).setItemInOffHand(null);
         }
+    }
+
+    @Test
+    void deathInsideInactiveEndPortalPlacesChestAbovePortal() {
+        DragonBattle battle = mock(DragonBattle.class);
+        WorldMock endWorld = createEndWorldWithPodium(64, false, battle);
+        when(battle.getEndPortalLocation()).thenReturn(new Location(endWorld, 0, 64, 0));
+        when(cfg.getBoolean(ConfigKey.GENERATE_IN_THE_END)).thenReturn(true);
+
+        player.teleport(new Location(endWorld, 1, 64, 0));
+        player.getInventory().setItem(0, new ItemStack(Material.DIAMOND, 1));
+
+        listener.onPlayerDeathEvent(deathEvent());
+
+        ChestData chest = DeadChestLoader.getChestDataCache().getChestData().get(0);
+        assertEquals(new Location(endWorld, 1, 68, 0), chest.getChestLocation(),
+                "DeadChest should be placed above the End exit portal regeneration zone");
+        assertEquals(Material.AIR, endWorld.getBlockAt(1, 64, 0).getType(),
+                "Inactive End portal basin should remain empty");
+        assertEquals(Material.CHEST, endWorld.getBlockAt(1, 68, 0).getType());
+    }
+
+    @Test
+    void deathInsideActiveEndPortalPlacesChestAbovePortal() {
+        DragonBattle battle = mock(DragonBattle.class);
+        WorldMock endWorld = createEndWorldWithPodium(64, true, battle);
+        when(battle.getEndPortalLocation()).thenReturn(new Location(endWorld, 0, 64, 0));
+        when(cfg.getBoolean(ConfigKey.GENERATE_IN_THE_END)).thenReturn(true);
+
+        player.teleport(new Location(endWorld, 1, 64, 0));
+        player.getInventory().setItem(0, new ItemStack(Material.DIAMOND, 1));
+
+        listener.onPlayerDeathEvent(deathEvent());
+
+        ChestData chest = DeadChestLoader.getChestDataCache().getChestData().get(0);
+        assertEquals(new Location(endWorld, 1, 68, 0), chest.getChestLocation(),
+                "DeadChest should be placed above the End portal podium, not at portalY + 1");
+        assertEquals(Material.END_PORTAL, endWorld.getBlockAt(1, 64, 0).getType());
+        assertEquals(Material.CHEST, endWorld.getBlockAt(1, 68, 0).getType());
+    }
+
+    @Test
+    void deathOnEndPortalRimPlacesChestAboveRegenerationZone() {
+        DragonBattle battle = mock(DragonBattle.class);
+        WorldMock endWorld = createEndWorldWithPodium(64, false, battle);
+        when(battle.getEndPortalLocation()).thenReturn(new Location(endWorld, 0, 64, 0));
+        when(cfg.getBoolean(ConfigKey.GENERATE_IN_THE_END)).thenReturn(true);
+
+        player.teleport(new Location(endWorld, 3, 65, 0));
+        player.getInventory().setItem(0, new ItemStack(Material.DIAMOND, 1));
+
+        listener.onPlayerDeathEvent(deathEvent());
+
+        ChestData chest = DeadChestLoader.getChestDataCache().getChestData().get(0);
+        assertEquals(new Location(endWorld, 3, 68, 0), chest.getChestLocation(),
+                "DeadChest on the End portal rim should move above the regeneration sphere");
+    }
+
+    @Test
+    void deathInsideEndPortalAscendsAboveOccupiedSafeSpot() {
+        DragonBattle battle = mock(DragonBattle.class);
+        WorldMock endWorld = createEndWorldWithPodium(64, false, battle);
+        when(battle.getEndPortalLocation()).thenReturn(new Location(endWorld, 0, 64, 0));
+        when(cfg.getBoolean(ConfigKey.GENERATE_IN_THE_END)).thenReturn(true);
+
+        endWorld.getBlockAt(1, 68, 0).setType(Material.CHEST);
+        player.teleport(new Location(endWorld, 1, 64, 0));
+        player.getInventory().setItem(0, new ItemStack(Material.DIAMOND, 1));
+
+        listener.onPlayerDeathEvent(deathEvent());
+
+        ChestData chest = DeadChestLoader.getChestDataCache().getChestData().get(0);
+        assertEquals(new Location(endWorld, 1, 69, 0), chest.getChestLocation(),
+                "DeadChest should ascend past an already occupied block above the End portal");
+    }
+
+    @Test
+    void deathInsideEndPortalFallsBackToBedrockStructureWhenDragonBattleUnavailable() {
+        WorldMock endWorld = createEndWorldWithPodium(64, false, null);
+        when(cfg.getBoolean(ConfigKey.GENERATE_IN_THE_END)).thenReturn(true);
+
+        player.teleport(new Location(endWorld, -2, 64, -1));
+        player.getInventory().setItem(0, new ItemStack(Material.DIAMOND, 1));
+
+        listener.onPlayerDeathEvent(deathEvent());
+
+        ChestData chest = DeadChestLoader.getChestDataCache().getChestData().get(0);
+        assertEquals(new Location(endWorld, -2, 68, -1), chest.getChestLocation(),
+                "Fallback bedrock podium detection should protect End portal chests when DragonBattle is unavailable");
+    }
+
+    @Test
+    void deathInTheEndOutsidePortalKeepsOriginalLocation() {
+        DragonBattle battle = mock(DragonBattle.class);
+        WorldMock endWorld = createEndWorldWithPodium(64, false, battle);
+        when(battle.getEndPortalLocation()).thenReturn(new Location(endWorld, 0, 64, 0));
+        when(cfg.getBoolean(ConfigKey.GENERATE_IN_THE_END)).thenReturn(true);
+
+        player.teleport(new Location(endWorld, 10, 64, 0));
+        player.getInventory().setItem(0, new ItemStack(Material.DIAMOND, 1));
+
+        listener.onPlayerDeathEvent(deathEvent());
+
+        ChestData chest = DeadChestLoader.getChestDataCache().getChestData().get(0);
+        assertEquals(new Location(endWorld, 10, 64, 0), chest.getChestLocation(),
+                "Deaths outside the End portal regeneration zone should not be relocated");
+    }
+
+    @Test
+    void deathBelowEndPortalFloorKeepsOriginalLocation() {
+        DragonBattle battle = mock(DragonBattle.class);
+        WorldMock endWorld = createEndWorldWithPodium(64, false, battle);
+        when(battle.getEndPortalLocation()).thenReturn(new Location(endWorld, 0, 64, 0));
+        when(cfg.getBoolean(ConfigKey.GENERATE_IN_THE_END)).thenReturn(true);
+
+        endWorld.getBlockAt(0, 62, 0).setType(Material.AIR);
+        player.teleport(new Location(endWorld, 0, 62, 0));
+        player.getInventory().setItem(0, new ItemStack(Material.DIAMOND, 1));
+
+        listener.onPlayerDeathEvent(deathEvent());
+
+        ChestData chest = DeadChestLoader.getChestDataCache().getChestData().get(0);
+        assertEquals(new Location(endWorld, 0, 62, 0), chest.getChestLocation(),
+                "Deaths below the End portal bedrock floor (dy < -1) should not be relocated");
+    }
+
+    private WorldMock createEndWorldWithPodium(int originY, boolean active, DragonBattle battle) {
+        WorldMock endWorld = new WorldMock(Material.END_STONE, originY - 1) {
+            @Override
+            public DragonBattle getEnderDragonBattle() {
+                if (battle == null) {
+                    return super.getEnderDragonBattle();
+                }
+                return battle;
+            }
+        };
+        endWorld.setEnvironment(World.Environment.THE_END);
+        server.addWorld(endWorld);
+
+        for (int dx = -3; dx <= 3; dx++) {
+            for (int dz = -3; dz <= 3; dz++) {
+                int distSq = dx * dx + dz * dz;
+                if (distSq <= 12) {
+                    endWorld.getBlockAt(dx, originY - 1, dz).setType(distSq <= 6 ? Material.BEDROCK : Material.END_STONE);
+                    if (distSq > 6) {
+                        endWorld.getBlockAt(dx, originY, dz).setType(Material.BEDROCK);
+                    } else if (dx != 0 || dz != 0) {
+                        endWorld.getBlockAt(dx, originY, dz).setType(active ? Material.END_PORTAL : Material.AIR);
+                    }
+                }
+            }
+        }
+        for (int dy = 0; dy < 4; dy++) {
+            endWorld.getBlockAt(0, originY + dy, 0).setType(Material.BEDROCK);
+        }
+        return endWorld;
     }
 }
