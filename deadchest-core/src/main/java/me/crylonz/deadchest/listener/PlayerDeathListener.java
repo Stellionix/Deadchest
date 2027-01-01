@@ -41,6 +41,10 @@ public class PlayerDeathListener implements Listener {
     private static final int HOLO_STATUS = 1;
     private static final int HOLO_NAME = 2;
 
+    // Vanilla End exit podium regeneration modifies blocks with dy >= -1 within radius 3.5 (dx^2 + dy^2 + dz^2 <= 12)
+    private static final int END_PODIUM_REGEN_RADIUS_SQ = 12;
+    private static final int END_PODIUM_SAFE_Y_OFFSET = 4;
+
     @EventHandler(priority = EventPriority.LOW)
     public void onPlayerDeathEvent(PlayerDeathEvent event) {
 
@@ -71,12 +75,13 @@ public class PlayerDeathListener implements Listener {
 
         if (disallowedFluidOrRailOrMinecart(player, location)) return;
 
-        // 4) Position adjustments (world bottom/top, doors, solids, fragile surface)
+        // 4) Position adjustments (world bottom/top, doors, solids, fragile surface, End exit portal)
         location = adjustLocationForWorldBounds(world, location, player);
         if (location == null) return; // keep original behavior (message + return)
 
         location = adjustForDoorsAndSolids(world, location);
         adjustForGroundBlocks(world, location);
+        location = adjustForEndPortal(world, location);
 
         Block block = world.getBlockAt(location);
 
@@ -292,6 +297,95 @@ public class PlayerDeathListener implements Listener {
                 || world.getBlockAt(groundLocation).getType() == Material.FARMLAND) {
             loc.setY(loc.getY() + 1);
         }
+    }
+
+    /**
+     * Relocates DeadChests out of the End exit portal regeneration volume so killing or
+     * respawning the Ender Dragon cannot destroy the chest or corrupt portal blocks.
+     */
+    private Location adjustForEndPortal(World world, Location loc) {
+        if (world.getEnvironment() != World.Environment.THE_END) {
+            return loc;
+        }
+
+        Location portalOrigin = resolveEndPortalOrigin(world, loc);
+        if (portalOrigin == null || !isInsideEndPortalRegenerationZone(loc, portalOrigin)) {
+            return loc;
+        }
+
+        int maxBlockY = world.getMaxHeight() - 1;
+        int safeY = portalOrigin.getBlockY() + END_PODIUM_SAFE_Y_OFFSET;
+        if (safeY > maxBlockY) {
+            return loc;
+        }
+
+        Location relocated = loc.clone();
+        relocated.setY(safeY);
+        while (relocated.getBlockY() < maxBlockY) {
+            Block candidate = world.getBlockAt(relocated);
+            if (candidate == null || LegacySupport.isAir(candidate.getType())) {
+                break;
+            }
+            relocated.setY(relocated.getBlockY() + 1);
+        }
+        return relocated;
+    }
+
+    private Location resolveEndPortalOrigin(World world, Location deathLoc) {
+        Location portalOrigin = LegacySupport.getEndPortalLocation(world);
+        if (portalOrigin != null) {
+            return portalOrigin;
+        }
+        return detectEndPortalOriginByBlocks(world, deathLoc);
+    }
+
+    private boolean isInsideEndPortalRegenerationZone(Location loc, Location portalOrigin) {
+        int dx = loc.getBlockX() - portalOrigin.getBlockX();
+        int dy = loc.getBlockY() - portalOrigin.getBlockY();
+        int dz = loc.getBlockZ() - portalOrigin.getBlockZ();
+        return dy >= -1 && (dx * dx + dy * dy + dz * dz) <= END_PODIUM_REGEN_RADIUS_SQ;
+    }
+
+    private Location detectEndPortalOriginByBlocks(World world, Location deathLoc) {
+        int bx = deathLoc.getBlockX();
+        int bz = deathLoc.getBlockZ();
+        if (bx * bx + bz * bz > END_PODIUM_REGEN_RADIUS_SQ) {
+            return null;
+        }
+
+        int minOriginY = Math.max(computeMinHeight() + 1, deathLoc.getBlockY() - (END_PODIUM_SAFE_Y_OFFSET - 1));
+        int maxOriginY = Math.min(world.getMaxHeight() - END_PODIUM_SAFE_Y_OFFSET, deathLoc.getBlockY() + 1);
+        for (int originY = minOriginY; originY <= maxOriginY; originY++) {
+            if (isEndPortalPillarOrigin(world, 0, originY, 0)) {
+                return new Location(world, 0, originY, 0);
+            }
+        }
+        return null;
+    }
+
+    private boolean isEndPortalPillarOrigin(World world, int originX, int originY, int originZ) {
+        for (int dy = -1; dy < END_PODIUM_SAFE_Y_OFFSET; dy++) {
+            if (!isBedrock(world, originX, originY + dy, originZ)) {
+                return false;
+            }
+        }
+
+        if (!isBedrock(world, originX + 1, originY - 1, originZ)
+                || !isBedrock(world, originX - 1, originY - 1, originZ)
+                || !isBedrock(world, originX, originY - 1, originZ + 1)
+                || !isBedrock(world, originX, originY - 1, originZ - 1)) {
+            return false;
+        }
+
+        return !isBedrock(world, originX + 1, originY, originZ)
+                || !isBedrock(world, originX - 1, originY, originZ)
+                || !isBedrock(world, originX, originY, originZ + 1)
+                || !isBedrock(world, originX, originY, originZ - 1);
+    }
+
+    private boolean isBedrock(World world, int x, int y, int z) {
+        Block block = world.getBlockAt(x, y, z);
+        return block != null && block.getType() == Material.BEDROCK;
     }
 
 
